@@ -40,8 +40,11 @@ relayer:
       default_backend: rest
       backends:
         rest:
-          # CHANGE if the Cotejo container is not reachable under this name.
-          url: "http://cotejo:8080"
+          # CHANGE: the backend's address. Run it on its own host, not here.
+          url: "http://backend.example.org:8080"
+          # CHANGE: the BACKEND_TOKEN the backend was started with.
+          authentication:
+            bearer_token: "change-me"
           health_check:
             enabled: true
             endpoint: "/v1/health"

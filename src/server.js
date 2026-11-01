@@ -3,6 +3,7 @@
 // server faults.
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,14 @@ function clientIp(req) {
   return xff.at(-1) || req.socket.remoteAddress || 'unknown';
 }
 
+// With BACKEND_TOKEN set, the paid routes answer only callers presenting it, so
+// a backend on its own host cannot be used without going through the RelayMiner.
+// Digests make the comparison constant-time whatever the presented length.
+function authorised(req, token) {
+  const digest = (v) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(digest(String(req.headers.authorization ?? '')), digest(`Bearer ${token}`));
+}
+
 function send(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) });
@@ -86,7 +95,7 @@ function validateItems(body, maxItems) {
   return null;
 }
 
-export function createServer({ fetcher = fetchPage, demo = process.env.PUBLIC_DEMO === '1', limits = DEMO_LIMITS } = {}) {
+export function createServer({ fetcher = fetchPage, demo = process.env.PUBLIC_DEMO === '1', limits = DEMO_LIMITS, token = process.env.BACKEND_TOKEN || null } = {}) {
   const limit = demo ? makeLimiter(limits) : null;
   const maxItems = demo ? limits.maxItems : MAX_ITEMS;
   let openapi = null;
@@ -118,6 +127,8 @@ export function createServer({ fetcher = fetchPage, demo = process.env.PUBLIC_DE
         });
       }
       if (req.method === 'GET' && route === '/v1/verdicts') return send(res, 200, { verdicts: VERDICTS, archive_status: ARCHIVE_STATUS });
+
+      if (token && req.method === 'POST' && !authorised(req, token)) return bad(res, 401, 'unauthorized', 'A valid bearer token is required.');
 
       if (req.method === 'POST' && route === '/v1/match') {
         const body = await readJson(req);

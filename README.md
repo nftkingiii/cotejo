@@ -102,6 +102,7 @@ Response (trimmed):
 npm test
 npm start            # PORT=8080 by default
 PUBLIC_DEMO=1 npm start   # rate-limited public demo mode
+BACKEND_TOKEN=... npm start   # POST routes require Authorization: Bearer <token>
 docker build -t cotejo . && docker run -p 8080:8080 cotejo
 ```
 

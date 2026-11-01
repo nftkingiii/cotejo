@@ -13,19 +13,26 @@ For node runners adding Cotejo's `citation-check` service to a supplier.
 
 Three steps: run the backend, add the service to your RelayMiner, then add it to your supplier's stake.
 
-## 1. Run the backend
+## 1. Run the backend on its own host
+
+Run Cotejo on a dedicated VM, or one that holds no sensitive data, and **not on a RelayMiner host**. Every check fetches URLs chosen by the caller, so keep it away from supplier keys and other private services, even though the fetcher refuses private addresses.
 
 One Node 24 LTS container with no dependencies. It needs about 1 GB of RAM, 1 GB of disk and outbound HTTPS: every check fetches the cited public pages and, when needed, the Wayback Machine.
 
 ```bash
 git clone https://github.com/nftkingiii/cotejo && cd cotejo
 docker build -t cotejo .
-docker network create pocket 2>/dev/null || true
-docker run -d --name cotejo --network pocket --restart unless-stopped cotejo
-docker run --rm --network pocket curlimages/curl -fsS http://cotejo:8080/v1/health   # {"status":"ok"}
+export BACKEND_TOKEN=$(openssl rand -hex 32); echo "$BACKEND_TOKEN"   # keep this for step 2
+docker run -d --name cotejo --restart unless-stopped -p 8080:8080 -e BACKEND_TOKEN cotejo
+curl -fsS http://127.0.0.1:8080/v1/health   # {"status":"ok"}
 ```
 
-The backend only fetches public http(s) addresses on ports 80 and 443. Private, loopback, link-local and metadata ranges are refused on every DNS answer and redirect, so it can sit next to other services. It never needs inbound access from the internet: only your RelayMiner calls it.
+Lock it down so only your RelayMiner reaches it:
+
+- **Firewall:** allow inbound port 8080 from your RelayMiner's address only, or use a private network or WireGuard between the two hosts. If the path crosses the public internet, put TLS in front of it so the token is not sent in the clear.
+- **`BACKEND_TOKEN`:** `POST /v1/check` and `POST /v1/match` answer `401` without `Authorization: Bearer <token>`, so nobody can use the backend for free by going around Pocket. `GET /v1/health` stays open for the health check.
+
+The fetcher only reaches public http(s) addresses on ports 80 and 443. Private, loopback, link-local and metadata ranges are refused on every DNS answer and redirect.
 
 ## 2. Add the service to your RelayMiner
 
@@ -41,7 +48,9 @@ citation-check:
   default_backend: rest
   backends:
     rest:
-      url: "http://cotejo:8080"
+      url: "http://<backend-host>:8080"
+      authentication:
+        bearer_token: "<BACKEND_TOKEN from step 1>"
       health_check:
         enabled: true
         endpoint: "/v1/health"
@@ -55,13 +64,13 @@ citation-check:
 
 A check keeps itself inside a 25 s budget, so it finishes within the 30 s gateway limit under the `fast` profile.
 
-**Starting fresh:** [`pocket/mainnet/standalone.yaml`](pocket/mainnet/standalone.yaml) is a complete standalone config (relayer and miner in one process, no Redis) with the mainnet endpoints, chain id `pocket` and the 60 s block time. Validate it, then run it on the same Docker network as the backend:
+**Starting fresh:** [`pocket/mainnet/standalone.yaml`](pocket/mainnet/standalone.yaml) is a complete standalone config (relayer and miner in one process, no Redis) with the mainnet endpoints, chain id `pocket` and the 60 s block time. Set the backend URL and `bearer_token` in it, then validate and run it on your RelayMiner host:
 
 ```bash
 docker run --rm -v "$PWD/pocket/mainnet/standalone.yaml:/config/standalone.yaml:ro" \
   -v "$PWD/supplier-keys.yaml:/keys/supplier-keys.yaml:ro" \
   ghcr.io/pokt-network/pocket-relay-miner:v0.1.6 standalone validate --config /config/standalone.yaml
-docker run -d --name relayminer --network pocket --restart unless-stopped -p 8080:8080 \
+docker run -d --name relayminer --restart unless-stopped -p 8080:8080 \
   -v "$PWD/pocket/mainnet/standalone.yaml:/config/standalone.yaml:ro" \
   -v "$PWD/supplier-keys.yaml:/keys/supplier-keys.yaml:ro" \
   -v relayminer-data:/home/pocket/.pocket-relay-miner/data \
@@ -70,7 +79,7 @@ docker run -d --name relayminer --network pocket --restart unless-stopped -p 808
 
 `supplier-keys.yaml` holds your operator key (`keys:` followed by a list of hex keys), mode 0600, owned by uid 1000. Put port 8080 behind your TLS proxy; that public URL is what goes on-chain in step 3. The project's own runbook is [DOCKER_COMPOSE_STANDALONE.md](https://github.com/pokt-network/pocket-relay-miner/blob/v0.1.6/docs/deploy/DOCKER_COMPOSE_STANDALONE.md).
 
-The high-availability image in [`pocket/relayminer/`](pocket/relayminer/) (relayer and miner with Redis) also works: set `POCKET_NETWORK=main`, `ROLE`, `REDIS_URL`, `SUPPLIER_OPERATOR_KEY_HEX` and `BACKEND_URL`. Build it with BuildKit (`docker buildx build -f pocket/relayminer/Dockerfile .`); the legacy builder refuses its `COPY --chmod`.
+The high-availability image in [`pocket/relayminer/`](pocket/relayminer/) (relayer and miner with Redis) also works: set `POCKET_NETWORK=main`, `ROLE`, `REDIS_URL`, `SUPPLIER_OPERATOR_KEY_HEX` and `BACKEND_URL`; add the `authentication` block above to `relayer.yaml`. Build it with BuildKit (`docker buildx build -f pocket/relayminer/Dockerfile .`); the legacy builder refuses its `COPY --chmod`.
 
 ## 3. Add the service to your supplier's stake
 
